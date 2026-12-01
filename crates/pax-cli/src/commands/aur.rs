@@ -6,7 +6,9 @@ use clap::Parser;
 use indicatif::MultiProgress;
 use owo_colors::OwoColorize;
 use pax_alpm::db::DatabaseHandle;
-use pax_aur::{clone_and_build, resolve_aur_targets};
+use pax_aur::{
+    AurPackage, BuildResult, clone_and_build_group, group_aur_targets, resolve_aur_targets,
+};
 use pax_core::config::SigLevel;
 use pax_exec::prepared::prepare_downloaded_packages;
 use pax_exec::{DownloadTarget, InstallContext, execute_transaction};
@@ -56,17 +58,17 @@ fn escalate_tool() -> Result<String> {
     })
 }
 
-pub(crate) fn install_as_root(
-    db: &mut DatabaseHandle,
-    pkg_path: &Path,
-    pkg_name: &str,
-) -> Result<()> {
+fn install_as_root(db: &mut DatabaseHandle, packages: &[BuildResult]) -> Result<()> {
+    let paths = packages
+        .iter()
+        .map(|package| package.package_path.canonicalize())
+        .collect::<std::io::Result<Vec<_>>>()?;
     if is_root() {
-        super::localinstall::install_pkg_files(db, &[pkg_path.to_path_buf()])?;
+        super::localinstall::install_pkg_files(db, &paths)?;
     } else {
         let status = privileged_pax_command(db)?
             .args(["local-install", "--noconfirm", "--"])
-            .arg(pkg_path.canonicalize()?)
+            .args(&paths)
             .stdout(std::process::Stdio::inherit())
             .stderr(std::process::Stdio::inherit())
             .status()?;
@@ -74,9 +76,43 @@ pub(crate) fn install_as_root(
         db.invalidate();
         if !status.success() {
             return Err(anyhow::anyhow!(
-                "failed to install {pkg_name}: exited with {status}"
+                "failed to install {}: exited with {status}",
+                packages
+                    .iter()
+                    .map(|package| package.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn build_and_install(
+    db: &mut DatabaseHandle,
+    groups: &[Vec<&AurPackage>],
+    skip_review: bool,
+    noconfirm: bool,
+    allow_root: bool,
+) -> Result<()> {
+    let build_base = dirs_build_base();
+    std::fs::create_dir_all(&build_base)?;
+    for group in groups {
+        let names = group
+            .iter()
+            .map(|package| package.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "\n:: Building {} (pkgbase {})...",
+            names.bold(),
+            group[0].package_base
+        );
+        let packages =
+            clone_and_build_group(group, &build_base, skip_review, allow_root, noconfirm)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+        println!(":: Installing {}...", names.bold());
+        install_as_root(db, &packages)?;
     }
     Ok(())
 }
@@ -161,6 +197,8 @@ pub fn run(
         return Ok(());
     }
 
+    let groups = group_aur_targets(&aur_targets).map_err(|error| anyhow::anyhow!("{error}"))?;
+
     // Collect all repo deps needed
     let mut all_repo_deps: Vec<String> = Vec::new();
     for target in &aur_targets {
@@ -199,29 +237,7 @@ pub fn run(
         install_repo_deps(db, &all_repo_deps)?;
     }
 
-    let build_base = dirs_build_base();
-    std::fs::create_dir_all(&build_base)?;
-
-    for target in &aur_targets {
-        println!(
-            "\n:: Building {} {}...",
-            target.package.name.bold(),
-            target.package.version.green()
-        );
-
-        let result = clone_and_build(
-            &target.package,
-            &build_base,
-            skip_review,
-            allow_root,
-            noconfirm,
-        )
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-        println!(":: Installing {}...", target.package.name.bold());
-
-        install_as_root(db, &result.package_path, &target.package.name)?;
-    }
+    build_and_install(db, &groups, skip_review, noconfirm, allow_root)?;
 
     println!(
         "\n{} AUR package(s) installed successfully.",

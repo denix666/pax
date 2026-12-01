@@ -11,6 +11,68 @@ pub struct AurTarget {
     pub make_depends: Vec<String>,
 }
 
+/// Groups only selected packages by base, with dependencies before dependents.
+/// Members retain target order; ready bases are chosen by first target occurrence.
+pub fn group_aur_targets(targets: &[AurTarget]) -> Result<Vec<Vec<&AurPackage>>> {
+    let mut groups: Vec<Vec<&AurPackage>> = Vec::new();
+    let mut base_indices = HashMap::new();
+    let mut package_indices = HashMap::new();
+
+    for target in targets {
+        let package = &target.package;
+        if package_indices.contains_key(package.name.as_str()) {
+            continue;
+        }
+        let index = *base_indices
+            .entry(package.package_base.as_str())
+            .or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+        groups[index].push(package);
+        package_indices.insert(package.name.as_str(), index);
+    }
+
+    let mut dependencies = vec![HashSet::new(); groups.len()];
+    for (index, group) in groups.iter().enumerate() {
+        for package in group {
+            for dep in package.depends.iter().chain(&package.make_depends) {
+                if let Some(&dependency) = package_indices.get(dep_name(dep)) {
+                    if dependency != index {
+                        dependencies[index].insert(dependency);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut emitted = vec![false; groups.len()];
+    let mut ordered = Vec::with_capacity(groups.len());
+    while ordered.len() < groups.len() {
+        let next = (0..groups.len())
+            .find(|&index| !emitted[index] && dependencies[index].iter().all(|&dep| emitted[dep]));
+        let Some(index) = next else {
+            let blocked: Vec<&str> = groups
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !emitted[*index])
+                .map(|(_, group)| group[0].package_base.as_str())
+                .collect();
+            return Err(AurError::BuildFailed {
+                pkg: blocked.join(", "),
+                message: format!(
+                    "cross-base dependency cycle prevents ordering selected AUR packages; blocked bases: {}",
+                    blocked.join(", ")
+                ),
+            });
+        };
+        emitted[index] = true;
+        ordered.push(std::mem::take(&mut groups[index]));
+    }
+
+    Ok(ordered)
+}
+
 pub fn resolve_aur_targets(
     names: &[&str],
     installed: &HashSet<String>,
@@ -190,6 +252,112 @@ fn topo_sort(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn target(name: &str, base: &str, depends: &[&str], make_depends: &[&str]) -> AurTarget {
+        AurTarget {
+            package: serde_json::from_value(serde_json::json!({
+                "Name": name,
+                "Version": "1.0-1",
+                "PackageBase": base,
+                "PackageBaseID": 1,
+                "NumVotes": 0,
+                "Popularity": 0.0,
+                "FirstSubmitted": 0,
+                "LastModified": 0,
+                "Depends": depends,
+                "MakeDepends": make_depends,
+            }))
+            .unwrap(),
+            repo_depends: Vec::new(),
+            aur_depends: Vec::new(),
+            make_depends: Vec::new(),
+        }
+    }
+
+    fn group_names<'a>(groups: &[Vec<&'a AurPackage>]) -> Vec<Vec<&'a str>> {
+        groups
+            .iter()
+            .map(|group| group.iter().map(|package| package.name.as_str()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn group_same_base_exact_version_dependencies() {
+        let targets = vec![
+            target("split-cli", "split", &["split-lib=1.0-1"], &[]),
+            target("split-lib", "split", &[], &["split-cli=1.0-1"]),
+        ];
+        let groups = group_aur_targets(&targets).unwrap();
+        assert_eq!(group_names(&groups), vec![vec!["split-cli", "split-lib"]]);
+        assert!(std::ptr::eq(groups[0][0], &targets[0].package));
+        assert!(std::ptr::eq(groups[0][1], &targets[1].package));
+    }
+
+    #[test]
+    fn group_interleaved_targets_uses_later_sibling_dependencies() {
+        let targets = vec![
+            target("split-cli", "split", &[], &[]),
+            target("builder", "builder-base", &[], &[]),
+            target("split-lib", "split", &["runtime>=1"], &["builder=1.0-1"]),
+            target("runtime", "runtime-base", &[], &[]),
+        ];
+        assert_eq!(
+            group_names(&group_aur_targets(&targets).unwrap()),
+            vec![
+                vec!["builder"],
+                vec!["runtime"],
+                vec!["split-cli", "split-lib"]
+            ]
+        );
+    }
+
+    #[test]
+    fn group_empty_single_and_unselected_dependencies() {
+        assert!(group_aur_targets(&[]).unwrap().is_empty());
+        let targets = vec![target(
+            "split-cli",
+            "split",
+            &["split-lib=1.0-1", "unselected>=2"],
+            &["unselected-builder"],
+        )];
+        assert_eq!(
+            group_names(&group_aur_targets(&targets).unwrap()),
+            vec![vec!["split-cli"]]
+        );
+    }
+
+    #[test]
+    fn group_preserves_ready_base_order_and_deduplicates_packages() {
+        let targets = vec![
+            target("z-cli", "z", &[], &[]),
+            target("a", "a", &[], &[]),
+            target("z-lib", "z", &[], &[]),
+            target("z-cli", "z", &[], &[]),
+        ];
+        assert_eq!(
+            group_names(&group_aur_targets(&targets).unwrap()),
+            vec![vec!["z-cli", "z-lib"], vec!["a"]]
+        );
+    }
+
+    #[test]
+    fn group_rejects_cross_base_cycle() {
+        let targets = vec![
+            target("independent", "independent", &[], &[]),
+            target("a-cli", "base-a", &[], &[]),
+            target("b", "base-b", &[], &["a-cli=1.0-1"]),
+            target("a-lib", "base-a", &["b>=1"], &[]),
+        ];
+        match group_aur_targets(&targets).unwrap_err() {
+            AurError::BuildFailed { pkg, message } => {
+                assert_eq!(pkg, "base-a, base-b");
+                assert!(message.contains("cross-base dependency cycle"));
+                assert!(message.contains("base-a"));
+                assert!(message.contains("base-b"));
+            }
+            error => panic!("expected build failure for dependency cycle, got {error}"),
+        }
+    }
 
     #[test]
     fn test_dep_name() {

@@ -3,12 +3,17 @@ use std::collections::HashSet;
 use anyhow::Result;
 use owo_colors::OwoColorize;
 use pax_alpm::db::DatabaseHandle;
-use pax_aur::{aur_info, clone_and_build, resolve_aur_targets};
+use pax_aur::{aur_info, group_aur_targets, resolve_aur_targets};
 use pax_core::version::Version;
 
-use super::{confirm, dirs_build_base};
+use super::confirm;
 
-pub fn run(db: &mut DatabaseHandle, skip_review: bool, noconfirm: bool, allow_root: bool) -> Result<()> {
+pub fn run(
+    db: &mut DatabaseHandle,
+    skip_review: bool,
+    noconfirm: bool,
+    allow_root: bool,
+) -> Result<()> {
     super::aur::check_root(allow_root);
 
     db.ensure_both()?;
@@ -73,6 +78,8 @@ pub fn run(db: &mut DatabaseHandle, skip_review: bool, noconfirm: bool, allow_ro
         return Ok(());
     }
 
+    let groups = group_aur_targets(&aur_targets).map_err(|error| anyhow::anyhow!("{error}"))?;
+
     let mut all_repo_deps: Vec<String> = Vec::new();
     for target in &aur_targets {
         all_repo_deps.extend(target.repo_depends.iter().cloned());
@@ -125,23 +132,7 @@ pub fn run(db: &mut DatabaseHandle, skip_review: bool, noconfirm: bool, allow_ro
         super::aur::install_repo_deps(db, &all_repo_deps)?;
     }
 
-    let build_base = dirs_build_base();
-    std::fs::create_dir_all(&build_base)?;
-
-    for target in &aur_targets {
-        println!(
-            "\n:: Building {} {}...",
-            target.package.name.bold(),
-            target.package.version.green()
-        );
-
-        let result = clone_and_build(&target.package, &build_base, skip_review, allow_root, noconfirm)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-        println!(":: Installing {}...", target.package.name.bold());
-
-        super::aur::install_as_root(db, &result.package_path, &target.package.name)?;
-    }
+    super::aur::build_and_install(db, &groups, skip_review, noconfirm, allow_root)?;
 
     println!(
         "\n{} AUR package(s) upgraded successfully.",

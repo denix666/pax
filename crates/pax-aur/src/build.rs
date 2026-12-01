@@ -76,6 +76,31 @@ pub fn clone_and_build(
     allow_root: bool,
     noconfirm: bool,
 ) -> Result<BuildResult> {
+    let mut results =
+        clone_and_build_group(&[pkg], build_base, skip_review, allow_root, noconfirm)?;
+    Ok(results.remove(0))
+}
+
+/// Build one pkgbase and select only the split packages requested by the plan.
+pub fn clone_and_build_group(
+    packages: &[&AurPackage],
+    build_base: &Path,
+    skip_review: bool,
+    allow_root: bool,
+    noconfirm: bool,
+) -> Result<Vec<BuildResult>> {
+    let Some(pkg) = packages.first() else {
+        return Ok(Vec::new());
+    };
+    if packages
+        .iter()
+        .any(|other| other.package_base != pkg.package_base)
+    {
+        return Err(AurError::BuildFailed {
+            pkg: pkg.package_base.clone(),
+            message: "build group contains multiple package bases".to_string(),
+        });
+    }
     let user = build_user(allow_root);
 
     let effective_base = match user.as_ref() {
@@ -100,13 +125,20 @@ pub fn clone_and_build(
         show_pkgbuild(&build_dir, &pkg.name, noconfirm)?;
     }
 
-    let pkg_path = run_makepkg(&build_dir, &pkg.name, user.as_ref())?;
+    let package_list = run_makepkg(&build_dir, &pkg.name, user.as_ref())?;
 
-    Ok(BuildResult {
-        name: pkg.name.clone(),
-        package_path: pkg_path,
-        build_dir,
-    })
+    packages
+        .iter()
+        .map(|package| {
+            let package_path =
+                select_package(&build_dir, &package.name, &package_list, read_package_name)?;
+            Ok(BuildResult {
+                name: package.name.clone(),
+                package_path,
+                build_dir: build_dir.clone(),
+            })
+        })
+        .collect()
 }
 
 fn clone_repo(package_base: &str, dest: &Path, user: Option<&BuildUser>) -> Result<()> {
@@ -206,7 +238,7 @@ fn show_pkgbuild(build_dir: &Path, pkg_name: &str, noconfirm: bool) -> Result<()
     Ok(())
 }
 
-fn run_makepkg(build_dir: &Path, pkg_name: &str, user: Option<&BuildUser>) -> Result<PathBuf> {
+fn run_makepkg(build_dir: &Path, pkg_name: &str, user: Option<&BuildUser>) -> Result<String> {
     let mut cmd = Command::new("makepkg");
     cmd.args(["-sf", "--noconfirm", "--needed"])
         .current_dir(build_dir)
@@ -241,11 +273,10 @@ fn run_makepkg(build_dir: &Path, pkg_name: &str, user: Option<&BuildUser>) -> Re
             ),
         });
     }
-    let package_list = String::from_utf8(output.stdout).map_err(|e| AurError::BuildFailed {
+    String::from_utf8(output.stdout).map_err(|e| AurError::BuildFailed {
         pkg: pkg_name.to_string(),
         message: format!("invalid UTF-8 in makepkg --packagelist: {e}"),
-    })?;
-    select_package(build_dir, pkg_name, &package_list, read_package_name)
+    })
 }
 
 fn read_package_name(path: &Path) -> Result<String> {
