@@ -4,6 +4,7 @@ use anyhow::Result;
 use owo_colors::OwoColorize;
 use pax_alpm::db::DatabaseHandle;
 use pax_aur::{aur_info, group_aur_targets, resolve_aur_targets};
+
 use pax_core::version::Version;
 
 use super::confirm;
@@ -32,6 +33,8 @@ pub fn run(
         .map(|p| p.info.name.clone())
         .collect();
 
+    let ignore_pkgs = db.config.ignore_pkgs.clone();
+    let ignore_groups = db.config.ignore_groups.clone();
     let foreign: Vec<_> = db
         .installed_packages()?
         .into_iter()
@@ -59,12 +62,24 @@ pub fn run(
         };
 
         if new_ver > local.info.version {
+            if is_ignored(
+                &ignore_pkgs,
+                &ignore_groups,
+                &local.info.name,
+                &local.info.groups,
+            ) {
+                eprintln!(
+                    "warning: {}: ignoring AUR upgrade ({} -> {}; IgnorePkg/IgnoreGroup)",
+                    local.info.name, local.info.version, new_ver
+                );
+                continue;
+            }
             upgrade_names.push(aur_pkg.name.clone());
         }
     }
 
     if upgrade_names.is_empty() {
-        println!("All AUR packages are up to date.");
+        println!("No AUR updates to apply.");
         return Ok(());
     }
 
@@ -76,6 +91,17 @@ pub fn run(
     if aur_targets.is_empty() {
         println!("All AUR packages are up to date.");
         return Ok(());
+    }
+
+    // An ignored, uninstalled package may have been discovered as a new dependency.
+    // Reject the plan rather than silently dropping a required dependency or installing it.
+    for target in &aur_targets {
+        if ignore_pkgs.contains(&target.package.name) {
+            anyhow::bail!(
+                "required AUR dependency {} is ignored by IgnorePkg",
+                target.package.name
+            );
+        }
     }
 
     let groups = group_aur_targets(&aur_targets).map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -140,4 +166,43 @@ pub fn run(
     );
 
     Ok(())
+}
+
+fn is_ignored(
+    ignore_pkgs: &[String],
+    ignore_groups: &[String],
+    name: &str,
+    groups: &[String],
+) -> bool {
+    ignore_pkgs.iter().any(|ignored| ignored == name)
+        || groups.iter().any(|group| ignore_groups.contains(group))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_configured_packages_without_ignoring_other_split_outputs() {
+        let ignore_pkgs = vec!["dbeaver".into(), "flameshot".into(), "datacraft-bin".into()];
+        for name in ["dbeaver", "flameshot", "datacraft-bin"] {
+            assert!(is_ignored(&ignore_pkgs, &[], name, &[]));
+        }
+        for name in ["barrier", "barrier-headless", "flameshot-git", "datacraft"] {
+            assert!(!is_ignored(&ignore_pkgs, &[], name, &[]));
+        }
+    }
+
+    #[test]
+    fn respects_installed_package_groups() {
+        let ignore_groups = vec!["held-apps".into()];
+        assert!(is_ignored(
+            &[],
+            &ignore_groups,
+            "app",
+            &["other".into(), "held-apps".into()]
+        ));
+        assert!(!is_ignored(&[], &ignore_groups, "app", &["other".into()]));
+        assert!(!is_ignored(&[], &ignore_groups, "held-apps", &[]));
+    }
 }
