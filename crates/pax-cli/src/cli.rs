@@ -79,13 +79,13 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum RepoCommand {
-    /// List enabled and disabled repositories, including AUR
+    /// List enabled and disabled repositories, including AUR and VAUR
     List,
     /// Append a repository with an HTTP(S) server URL
     Add { name: String, url: String },
-    /// Enable a repository or the built-in AUR client (aur)
+    /// Enable a repository or select a source (aur or vaur)
     Enable { name: String },
-    /// Disable a repository or the built-in AUR client (aur)
+    /// Disable a repository or the selected source (aur or vaur)
     Disable { name: String },
     /// Remove a repository section from the main configuration
     Remove {
@@ -98,7 +98,7 @@ pub enum RepoCommand {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Manage pacman repositories and AUR access
+    /// Manage pacman repositories and select AUR or VAUR
     #[command(subcommand)]
     Repo(RepoCommand),
     /// Downgrade installed packages using the cache or Arch Linux Archive
@@ -207,9 +207,9 @@ pub enum Command {
         recursive: bool,
     },
 
-    /// Install packages from AUR
+    /// Install packages from the selected source (AUR or VAUR)
     AurInstall {
-        /// Package names to install from AUR
+        /// Package names to build and install
         packages: Vec<String>,
 
         /// Skip PKGBUILD review
@@ -229,7 +229,7 @@ pub enum Command {
         reinstall: bool,
     },
 
-    /// Upgrade installed AUR packages
+    /// Upgrade foreign packages using the selected source (AUR or VAUR)
     AurUpgrade {
         /// Skip PKGBUILD review
         #[arg(long)]
@@ -244,7 +244,7 @@ pub enum Command {
         allow_root: bool,
     },
 
-    /// Search AUR for packages
+    /// Search the selected source (AUR or VAUR)
     AurSearch {
         /// Search query
         query: String,

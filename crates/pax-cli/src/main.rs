@@ -8,11 +8,12 @@ use clap::Parser;
 
 use pax_alpm::db::DatabaseHandle;
 use pax_core::config::PacmanConfig;
+use pax_core::settings::AurSource;
 
 use cli::{Cli, Command};
 
-fn aur_enabled(config: &std::path::Path) -> Result<bool> {
-    pax_core::settings::aur_enabled(config).with_context(|| {
+fn aur_source(config: &std::path::Path) -> Result<Option<AurSource>> {
+    pax_core::settings::aur_source(config).with_context(|| {
         format!(
             "failed to read AUR setting from {}",
             pax_core::settings::path_for(config).display()
@@ -44,13 +45,11 @@ fn main() -> Result<()> {
         std::process::exit(1);
     };
 
-    if matches!(
-        command,
-        Command::AurSearch { .. } | Command::AurInstall { .. } | Command::AurUpgrade { .. }
-    ) && !aur_enabled(&cli.config)?
-    {
-        anyhow::bail!("AUR is disabled; run 'pax repo enable aur' with the same global options");
-    }
+    let selected_source = || {
+        aur_source(&cli.config)?.context(
+            "AUR is disabled; run 'pax repo enable aur' or 'pax repo enable vaur' with the same global options",
+        )
+    };
 
     let mut config = PacmanConfig::load(&cli.config)
         .with_context(|| format!("failed to load {}", cli.config.display()))?;
@@ -111,13 +110,13 @@ fn main() -> Result<()> {
             noconfirm,
             allow_root,
             reinstall,
-        } => commands::aur::run(&mut db, packages, *skip_review, *noconfirm, *allow_root, *reinstall),
+        } => commands::aur::run(&mut db, selected_source()?, packages, *skip_review, *noconfirm, *allow_root, *reinstall),
         Command::AurUpgrade {
             skip_review,
             noconfirm,
             allow_root,
-        } => commands::aur_upgrade::run(&mut db, *skip_review, *noconfirm, *allow_root),
-        Command::AurSearch { query } => commands::aur_search::run(query),
+        } => commands::aur_upgrade::run(&mut db, selected_source()?, *skip_review, *noconfirm, *allow_root),
+        Command::AurSearch { query } => commands::aur_search::run(selected_source()?, query),
         Command::Check { packages } => commands::check::run_deps(&mut db, packages),
         Command::CheckFiles { packages } => {
             let root_dir = db.config.root_dir.clone();

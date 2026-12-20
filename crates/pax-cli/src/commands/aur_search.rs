@@ -1,8 +1,9 @@
 use anyhow::Result;
 use owo_colors::OwoColorize;
+use pax_core::settings::AurSource;
 
-pub fn run(query: &str) -> Result<()> {
-    let results = pax_aur::aur_search(query).map_err(|e| anyhow::anyhow!("{e}"))?;
+pub fn run(source: AurSource, query: &str) -> Result<()> {
+    let results = pax_aur::aur_search(source, query)?;
 
     if results.is_empty() {
         println!("no results found");
@@ -12,7 +13,7 @@ pub fn run(query: &str) -> Result<()> {
     for pkg in &results {
         print!(
             "{}/{} {}",
-            "aur".magenta(),
+            source.name().magenta(),
             pkg.name.bold(),
             pkg.version.green()
         );

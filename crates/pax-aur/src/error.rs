@@ -9,8 +9,12 @@ pub enum AurError {
     #[error("AUR API error: {0}")]
     Api(String),
 
-    #[error("package not found in AUR: {pkg} (required by: {required_by})")]
-    NotFound { pkg: String, required_by: String },
+    #[error("package not found in {repository}: {pkg} (required by: {required_by})")]
+    NotFound {
+        repository: pax_core::settings::AurSource,
+        pkg: String,
+        required_by: String,
+    },
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -18,7 +22,7 @@ pub enum AurError {
     #[error("build failed for {pkg}: {message}")]
     BuildFailed { pkg: String, message: String },
 
-    #[error("git clone failed for {pkg}: {message}")]
+    #[error("git operation failed for {pkg}: {message}")]
     GitFailed { pkg: String, message: String },
 }
 

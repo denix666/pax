@@ -10,6 +10,7 @@ use pax_aur::{
     AurPackage, BuildResult, clone_and_build_group, group_aur_targets, resolve_aur_targets,
 };
 use pax_core::config::SigLevel;
+use pax_core::settings::AurSource;
 use pax_exec::prepared::prepare_downloaded_packages;
 use pax_exec::{DownloadTarget, InstallContext, execute_transaction};
 use pax_resolver::{ConcretePool, ResolveOptions, build_transaction, resolve, topological_sort};
@@ -90,12 +91,13 @@ fn install_as_root(db: &mut DatabaseHandle, packages: &[BuildResult]) -> Result<
 
 pub(crate) fn build_and_install(
     db: &mut DatabaseHandle,
+    source: AurSource,
     groups: &[Vec<&AurPackage>],
     skip_review: bool,
     noconfirm: bool,
     allow_root: bool,
 ) -> Result<()> {
-    let build_base = dirs_build_base();
+    let build_base = dirs_build_base(source);
     std::fs::create_dir_all(&build_base)?;
     for group in groups {
         let names = group
@@ -109,7 +111,7 @@ pub(crate) fn build_and_install(
             group[0].package_base
         );
         let packages =
-            clone_and_build_group(group, &build_base, skip_review, allow_root, noconfirm)
+            clone_and_build_group(source, group, &build_base, skip_review, allow_root, noconfirm)
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
         println!(":: Installing {}...", names.bold());
         install_as_root(db, &packages)?;
@@ -140,6 +142,7 @@ pub(crate) fn install_repo_deps(db: &mut DatabaseHandle, packages: &[String]) ->
 
 pub fn run(
     db: &mut DatabaseHandle,
+    source: AurSource,
     packages: &[String],
     skip_review: bool,
     noconfirm: bool,
@@ -188,8 +191,8 @@ pub fn run(
 
     let pkg_refs: Vec<&str> = to_install.iter().map(|s| s.as_str()).collect();
 
-    println!(":: Resolving AUR dependencies...");
-    let aur_targets = resolve_aur_targets(&pkg_refs, &installed, &sync_available)
+    println!(":: Resolving {source} dependencies...");
+    let aur_targets = resolve_aur_targets(source, &pkg_refs, &installed, &sync_available)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     if aur_targets.is_empty() {
@@ -209,11 +212,11 @@ pub fn run(
     all_repo_deps.dedup();
 
     // Print summary
-    println!("\n{}", "AUR packages to build:".bold());
+    println!("\n{}", format!("{source} packages to build:").bold());
     for target in &aur_targets {
         println!(
             "  {}/{} {}",
-            "aur".magenta(),
+            source.name().magenta(),
             target.package.name.bold(),
             target.package.version.green()
         );
@@ -237,10 +240,10 @@ pub fn run(
         install_repo_deps(db, &all_repo_deps)?;
     }
 
-    build_and_install(db, &groups, skip_review, noconfirm, allow_root)?;
+    build_and_install(db, source, &groups, skip_review, noconfirm, allow_root)?;
 
     println!(
-        "\n{} AUR package(s) installed successfully.",
+        "\n{} {source} package(s) installed successfully.",
         aur_targets.len()
     );
 

@@ -3,10 +3,10 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 license = "MIT"
-description = "A modern and fast package manager for Arch-based systems"
+description = "A modern and fast package manager for Arch-based systems with aur and vaur support"
 authors = ["Denis Salmanovich"]
 readme = "README.md"
 

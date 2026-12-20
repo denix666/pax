@@ -4,6 +4,7 @@ use std::process::Command;
 
 use crate::error::{AurError, Result};
 use crate::rpc::AurPackage;
+use pax_core::settings::AurSource;
 
 pub struct BuildResult {
     pub name: String,
@@ -17,7 +18,7 @@ struct BuildUser {
     home: PathBuf,
 }
 
-fn build_user(allow_root: bool) -> Option<BuildUser> {
+fn build_user(source: AurSource, allow_root: bool) -> Option<BuildUser> {
     if let Ok(user) = std::env::var("SUDO_USER") {
         let uid: u32 = std::env::var("SUDO_UID").ok()?.parse().ok()?;
         let gid: u32 = std::env::var("SUDO_GID").ok()?.parse().ok()?;
@@ -32,7 +33,7 @@ fn build_user(allow_root: bool) -> Option<BuildUser> {
         return Some(BuildUser {
             uid: 65534,
             gid: 65534,
-            home: PathBuf::from("/var/tmp/pax-aur"),
+            home: PathBuf::from(format!("/var/tmp/pax-{}", source.name())),
         });
     }
 
@@ -70,19 +71,27 @@ fn chown_recursive(path: &Path, uid: u32, gid: u32) {
 }
 
 pub fn clone_and_build(
+    source: AurSource,
     pkg: &AurPackage,
     build_base: &Path,
     skip_review: bool,
     allow_root: bool,
     noconfirm: bool,
 ) -> Result<BuildResult> {
-    let mut results =
-        clone_and_build_group(&[pkg], build_base, skip_review, allow_root, noconfirm)?;
+    let mut results = clone_and_build_group(
+        source,
+        &[pkg],
+        build_base,
+        skip_review,
+        allow_root,
+        noconfirm,
+    )?;
     Ok(results.remove(0))
 }
 
 /// Build one pkgbase and select only the split packages requested by the plan.
 pub fn clone_and_build_group(
+    source: AurSource,
     packages: &[&AurPackage],
     build_base: &Path,
     skip_review: bool,
@@ -101,24 +110,30 @@ pub fn clone_and_build_group(
             message: "build group contains multiple package bases".to_string(),
         });
     }
-    let user = build_user(allow_root);
+    let url = git_url(source, &pkg.package_base)?;
+    let user = build_user(source, allow_root);
 
     let effective_base = match user.as_ref() {
         Some(u) if u.uid == 65534 => u.home.as_path(),
         _ => build_base,
     };
 
+    let build_dir = effective_base.join(&pkg.package_base);
+
+    if effective_base.is_symlink() || build_dir.is_symlink() {
+        return Err(AurError::GitFailed {
+            pkg: pkg.name.clone(),
+            message: format!("refusing symlinked checkout {}", build_dir.display()),
+        });
+    }
     if let Some(ref u) = user {
         std::fs::create_dir_all(effective_base)?;
         chown_recursive(effective_base, u.uid, u.gid);
     }
-
-    let build_dir = effective_base.join(&pkg.package_base);
-
     if build_dir.exists() {
-        pull_updates(&build_dir, &pkg.name, user.as_ref())?;
+        pull_updates(&build_dir, &pkg.name, &url, user.as_ref())?;
     } else {
-        clone_repo(&pkg.package_base, &build_dir, user.as_ref())?;
+        clone_repo(source, &pkg.package_base, &url, &build_dir, user.as_ref())?;
     }
 
     if !skip_review {
@@ -141,44 +156,92 @@ pub fn clone_and_build_group(
         .collect()
 }
 
-fn clone_repo(package_base: &str, dest: &Path, user: Option<&BuildUser>) -> Result<()> {
-    let url = format!("https://aur.archlinux.org/{package_base}.git");
-
-    let mut cmd = Command::new("git");
-    cmd.args(["clone", "--depth=1", &url])
-        .arg(dest)
-        .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit());
-    if let Some(u) = user {
-        as_build_user(&mut cmd, u);
+fn git_url(source: AurSource, package_base: &str) -> Result<String> {
+    if package_base.is_empty()
+        || package_base.starts_with(['.', '-'])
+        || !package_base
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"@._+-".contains(&b))
+    {
+        return Err(AurError::Api(format!(
+            "invalid package base from {source}: {package_base:?}"
+        )));
     }
+    Ok(format!("{}/{package_base}.git", source.base_url()))
+}
+
+fn git(user: Option<&BuildUser>) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_HTTP_LOW_SPEED_LIMIT", "1")
+        .env("GIT_HTTP_LOW_SPEED_TIME", "60");
+    if let Some(user) = user {
+        as_build_user(&mut cmd, user);
+    }
+    cmd
+}
+
+fn clone_repo(
+    source: AurSource,
+    package_base: &str,
+    url: &str,
+    dest: &Path,
+    user: Option<&BuildUser>,
+) -> Result<()> {
+    let mut cmd = git(user);
+    cmd.arg("clone");
+    // VAUR serves static Git over HTTP, which cannot negotiate shallow clones.
+    if source == AurSource::Aur {
+        cmd.arg("--depth=1");
+    }
+    cmd.arg(url).arg(dest);
     let output = cmd.output()?;
 
     if !output.status.success() {
         return Err(AurError::GitFailed {
             pkg: package_base.to_string(),
-            message: String::from_utf8_lossy(&output.stderr).to_string(),
+            message: format!(
+                "clone {url}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
         });
     }
 
     Ok(())
 }
 
-fn pull_updates(build_dir: &Path, pkg_name: &str, user: Option<&BuildUser>) -> Result<()> {
-    let mut cmd = Command::new("git");
-    cmd.args(["pull", "--ff-only"])
+fn pull_updates(
+    build_dir: &Path,
+    pkg_name: &str,
+    url: &str,
+    user: Option<&BuildUser>,
+) -> Result<()> {
+    let origin = git(user)
         .current_dir(build_dir)
-        .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit());
-    if let Some(u) = user {
-        as_build_user(&mut cmd, u);
+        .args(["remote", "get-url", "origin"])
+        .output()?;
+    if !origin.status.success() || String::from_utf8_lossy(&origin.stdout).trim() != url {
+        return Err(AurError::GitFailed {
+            pkg: pkg_name.to_owned(),
+            message: format!(
+                "{}: cached origin does not match {url}",
+                build_dir.display()
+            ),
+        });
     }
+    // Never let a stale tracking branch select a different AUR provider.
+    let mut cmd = git(user);
+    cmd.args(["pull", "--ff-only", "origin", "HEAD"])
+        .current_dir(build_dir);
     let output = cmd.output()?;
 
     if !output.status.success() {
         return Err(AurError::GitFailed {
             pkg: pkg_name.to_string(),
-            message: "git pull failed".to_string(),
+            message: format!(
+                "pull {url}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
         });
     }
 
@@ -345,6 +408,32 @@ fn select_package(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_base_cannot_escape_the_selected_source_or_cache() {
+        for source in AurSource::ALL {
+            for base in [
+                "",
+                ".",
+                "..",
+                "../aur/pkg",
+                "/tmp/pkg",
+                "a/b",
+                "a?host",
+                "a#fragment",
+            ] {
+                assert!(git_url(source, base).is_err());
+            }
+        }
+        assert_eq!(
+            git_url(AurSource::Vaur, "yay-bin").unwrap(),
+            "https://vaur.butterfly.so/yay-bin.git"
+        );
+        assert_eq!(
+            git_url(AurSource::Aur, "yay-bin").unwrap(),
+            "https://aur.archlinux.org/yay-bin.git"
+        );
+    }
 
     #[test]
     fn selects_exact_split_package_from_packagelist() {

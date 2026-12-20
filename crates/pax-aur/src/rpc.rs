@@ -1,10 +1,9 @@
 use std::time::Duration;
 
+use pax_core::settings::AurSource;
 use serde::Deserialize;
 
 use crate::error::{AurError, Result};
-
-const AUR_RPC_URL: &str = "https://aur.archlinux.org/rpc/v5";
 
 fn aur_agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -72,11 +71,8 @@ struct RpcResponse {
     error: Option<String>,
 }
 
-pub fn suggest(prefix: &str) -> Result<Vec<String>> {
-    let url = format!(
-        "https://aur.archlinux.org/rpc/v5/suggest/{}",
-        urlenc(prefix)
-    );
+pub fn suggest(source: AurSource, prefix: &str) -> Result<Vec<String>> {
+    let url = format!("{}/rpc/v5/suggest/{}", source.base_url(), urlenc(prefix));
     let body = aur_agent()
         .get(&url)
         .call()
@@ -88,13 +84,17 @@ pub fn suggest(prefix: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
-pub fn search(query: &str) -> Result<Vec<AurPackage>> {
-    let url = format!("{AUR_RPC_URL}/search?arg={}&by=name-desc", urlenc(query));
+pub fn search(source: AurSource, query: &str) -> Result<Vec<AurPackage>> {
+    let url = format!(
+        "{}/rpc/v5/search?arg={}&by=name-desc",
+        source.base_url(),
+        urlenc(query)
+    );
     let resp = do_request(&url)?;
     Ok(resp.results)
 }
 
-pub fn info(names: &[&str]) -> Result<Vec<AurPackage>> {
+pub fn info(source: AurSource, names: &[&str]) -> Result<Vec<AurPackage>> {
     if names.is_empty() {
         return Ok(Vec::new());
     }
@@ -103,7 +103,7 @@ pub fn info(names: &[&str]) -> Result<Vec<AurPackage>> {
         .iter()
         .map(|n| format!("&arg[]={}", urlenc(n)))
         .collect();
-    let url = format!("{AUR_RPC_URL}/info?{}", &args[1..]);
+    let url = format!("{}/rpc/v5/info?{}", source.base_url(), &args[1..]);
     let resp = do_request(&url)?;
     Ok(resp.results)
 }

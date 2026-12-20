@@ -125,13 +125,13 @@ pub(crate) fn collect_old_backup_md5(
     result
 }
 
-pub(crate) fn dirs_build_base() -> PathBuf {
+pub(crate) fn dirs_build_base(source: pax_core::settings::AurSource) -> PathBuf {
     if let Ok(cache) = std::env::var("XDG_CACHE_HOME") {
-        PathBuf::from(cache).join("pax/aur")
+        PathBuf::from(cache).join("pax").join(source.name())
     } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".cache/pax/aur")
+        PathBuf::from(home).join(".cache/pax").join(source.name())
     } else {
-        PathBuf::from("/tmp/pax-aur")
+        PathBuf::from(format!("/tmp/pax-{}", source.name()))
     }
 }
 

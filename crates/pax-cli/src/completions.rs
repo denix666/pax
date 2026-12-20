@@ -79,8 +79,11 @@ pub fn list_packages(
         }
         _ if source.starts_with("aur:") => {
             let prefix = &source[4..];
-            if prefix.len() >= 2 && crate::aur_enabled(config_path)? {
-                if let Ok(names) = pax_aur::aur_suggest(prefix) {
+            if prefix.len() >= 2 {
+                let Some(provider) = crate::aur_source(config_path)? else {
+                    return Ok(());
+                };
+                if let Ok(names) = pax_aur::aur_suggest(provider, prefix) {
                     let mut installed = std::collections::HashSet::new();
                     if let Ok(pkgs) = db.installed_packages() {
                         for pkg in pkgs {
@@ -217,7 +220,7 @@ _pax() {
             elif (( cword == i + 2 )) && [[ "$prev" == @(enable|disable|remove) ]]; then
                 local name status
                 while IFS=$'\t' read -r name status; do
-                    [[ "$name" == '[aur]' || ( "$name" == aur && "$prev" == remove ) ]] && continue
+                    [[ "$name" == '[aur]' || "$name" == '[vaur]' || ( "$name" == @(aur|vaur) && "$prev" == remove ) ]] && continue
                     [[ "$name" == "$cur"* && ( "$prev" == remove || "$status" != "${prev}d" ) ]] && COMPREPLY+=("$name")
                 done < <(pax "${pax_global_args[@]}" repo list 2>/dev/null)
             fi
@@ -410,9 +413,9 @@ _pax() {
         'downgrade:Downgrade installed packages'
         'remove:Remove packages'
         'local-install:Install local package files'
-        'aur-install:Install packages from AUR'
-        'aur-search:Search AUR for packages'
-        'aur-upgrade:Upgrade installed AUR packages'
+        'aur-install:Install packages from AUR or VAUR'
+        'aur-search:Search AUR or VAUR for packages'
+        'aur-upgrade:Upgrade packages using AUR or VAUR'
         'check:Check for missing dependencies'
         'check-files:Check that all package files exist'
         'repo:Manage repositories'
@@ -446,7 +449,7 @@ _pax() {
                     elif (( CURRENT == 3 )) && [[ "${words[2]}" == (enable|disable|remove) ]]; then
                         local repo_name repo_state
                         while IFS=$'\t' read -r repo_name repo_state; do
-                            [[ "$repo_name" == '[aur]' || ( "$repo_name" == aur && "${words[2]}" == remove ) ]] && continue
+                            [[ "$repo_name" == '[aur]' || "$repo_name" == '[vaur]' || ( "$repo_name" == (aur|vaur) && "${words[2]}" == remove ) ]] && continue
                             [[ "$repo_state" != "${words[2]}d" ]] && compadd -- "$repo_name"
                         done < <(pax "${pax_global_args[@]}" repo list 2>/dev/null)
                     fi
@@ -582,8 +585,8 @@ end
 function __pax_repos
     set -l action (commandline -opc)[-1]
     __pax_run repo list | while read -l name state
-        test "$name" = '[aur]'; and continue
-        test "$action" = remove; and test "$name" = aur; and continue
+        contains -- "$name" '[aur]' '[vaur]'; and continue
+        test "$action" = remove; and contains -- "$name" aur vaur; and continue
         test "$state" = "$action"d; and continue
         printf '%s\t%s\n' "$name" "$state"
     end
@@ -606,11 +609,11 @@ complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a owner -d "Find 
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a install -d "Install packages"
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a downgrade -d "Downgrade installed packages"
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a remove -d "Remove packages"
-complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a aur-install -d "Install packages from AUR"
-complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a aur-search -d "Search AUR for packages"
+complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a aur-install -d "Install packages from AUR or VAUR"
+complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a aur-search -d "Search AUR or VAUR for packages"
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a sync -d "Synchronize databases"
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a local-install -d "Install local package files"
-complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a aur-upgrade -d "Upgrade AUR packages"
+complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a aur-upgrade -d "Upgrade packages using AUR or VAUR"
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a upgrade -d "Upgrade packages"
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a check -d "Check for missing dependencies"
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a check-files -d "Check that all package files exist"

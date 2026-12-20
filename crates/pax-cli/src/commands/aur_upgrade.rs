@@ -5,12 +5,14 @@ use owo_colors::OwoColorize;
 use pax_alpm::db::DatabaseHandle;
 use pax_aur::{aur_info, group_aur_targets, resolve_aur_targets};
 
+use pax_core::settings::AurSource;
 use pax_core::version::Version;
 
 use super::confirm;
 
 pub fn run(
     db: &mut DatabaseHandle,
+    source: AurSource,
     skip_review: bool,
     noconfirm: bool,
     allow_root: bool,
@@ -19,7 +21,7 @@ pub fn run(
 
     db.ensure_both()?;
 
-    println!(":: Checking for AUR updates...");
+    println!(":: Checking for {source} updates...");
 
     let sync_names: HashSet<String> = db
         .sync_packages_with_repo_index()?
@@ -48,7 +50,7 @@ pub fn run(
 
     let names: Vec<&str> = foreign.iter().map(|p| p.info.name.as_str()).collect();
 
-    let aur_pkgs = aur_info(&names).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let aur_pkgs = aur_info(source, &names)?;
 
     let mut upgrade_names: Vec<String> = Vec::new();
 
@@ -69,7 +71,7 @@ pub fn run(
                 &local.info.groups,
             ) {
                 eprintln!(
-                    "warning: {}: ignoring AUR upgrade ({} -> {}; IgnorePkg/IgnoreGroup)",
+                    "warning: {}: ignoring {source} upgrade ({} -> {}; IgnorePkg/IgnoreGroup)",
                     local.info.name, local.info.version, new_ver
                 );
                 continue;
@@ -79,17 +81,17 @@ pub fn run(
     }
 
     if upgrade_names.is_empty() {
-        println!("No AUR updates to apply.");
+        println!("No {source} updates to apply.");
         return Ok(());
     }
 
-    println!(":: Resolving AUR dependencies...");
+    println!(":: Resolving {source} dependencies...");
     let upgrade_refs: Vec<&str> = upgrade_names.iter().map(|s| s.as_str()).collect();
-    let aur_targets = resolve_aur_targets(&upgrade_refs, &installed_names, &sync_names)
+    let aur_targets = resolve_aur_targets(source, &upgrade_refs, &installed_names, &sync_names)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     if aur_targets.is_empty() {
-        println!("All AUR packages are up to date.");
+        println!("All {source} packages are up to date.");
         return Ok(());
     }
 
@@ -98,7 +100,7 @@ pub fn run(
     for target in &aur_targets {
         if ignore_pkgs.contains(&target.package.name) {
             anyhow::bail!(
-                "required AUR dependency {} is ignored by IgnorePkg",
+                "required {source} dependency {} is ignored by IgnorePkg",
                 target.package.name
             );
         }
@@ -114,7 +116,7 @@ pub fn run(
     all_repo_deps.sort();
     all_repo_deps.dedup();
 
-    println!("\n{}", "AUR packages to upgrade:".bold());
+    println!("\n{}", format!("{source} packages to upgrade:").bold());
     for target in &aur_targets {
         let local_ver = foreign
             .iter()
@@ -123,7 +125,7 @@ pub fn run(
         if let Some(old) = local_ver {
             println!(
                 "  {}/{} {} -> {}",
-                "aur".magenta(),
+                source.name().magenta(),
                 target.package.name.bold(),
                 old.red(),
                 target.package.version.green(),
@@ -131,7 +133,7 @@ pub fn run(
         } else {
             println!(
                 "  {}/{} {} {}",
-                "aur".magenta(),
+                source.name().magenta(),
                 target.package.name.bold(),
                 target.package.version.green(),
                 "(new dependency)".dimmed(),
@@ -158,10 +160,10 @@ pub fn run(
         super::aur::install_repo_deps(db, &all_repo_deps)?;
     }
 
-    super::aur::build_and_install(db, &groups, skip_review, noconfirm, allow_root)?;
+    super::aur::build_and_install(db, source, &groups, skip_review, noconfirm, allow_root)?;
 
     println!(
-        "\n{} AUR package(s) upgraded successfully.",
+        "\n{} {source} package(s) upgraded successfully.",
         aur_targets.len()
     );
 

@@ -14,7 +14,7 @@ This program comes with no warranty. You must use this program at your own risk.
 - **Dependency resolution** — automatic dependency resolution with topological sorting
 - **Linked replacements** — removes each replaced package just before its related incoming action, instead of removing all replacements in advance
 - **Parallel downloads** — concurrent package downloads with multi-mirror fallback
-- **AUR support** — search, install, and build AUR packages via makepkg
+- **AUR and VAUR support** — choose a source to search, install and build packages via makepkg
 - **Shell completions** — dynamic completions for bash, zsh, and fish with `[installed]` markers
 - **Transaction hooks** — supports alpm hooks (PreTransaction / PostTransaction); reports incomplete maintenance instead of full success
 - **Verified archive copies** — signature checks, final metadata and extraction use the same private temporary copy, independent of later source/cache changes
@@ -66,9 +66,9 @@ Most commands that modify the system (install, remove, upgrade, sync) will autom
 | `clean` | `c` | Clean package cache |
 | `check` | — | Check for missing dependencies |
 | `check-files` | — | Check that all package files exist on disk |
-| `aur-install` | — | Install packages from AUR |
-| `aur-upgrade` | — | Upgrade installed AUR packages |
-| `aur-search` | — | Search AUR for packages |
+| `aur-install` | — | Build and install packages from AUR or VAUR |
+| `aur-upgrade` | — | Check foreign packages against the selected source and upgrade them |
+| `aur-search` | — | Search the selected source (AUR or VAUR) |
 | `remove-lock` | — | Remove a stale database lock file; refuses when an older active transaction record exists |
 
 ### Examples
@@ -225,7 +225,7 @@ pax --config /path/to/pacman.conf repo list
 ```
 
 `list` prints enabled repositories in priority order, including those loaded via
-`Include`, followed by commented sections in the main file and the AUR status. It needs
+`Include`, followed by commented sections in the main file and the status of AUR and VAUR. It needs
 neither root privileges nor downloaded databases.
 
 Edits request root privileges and update the selected `pacman.conf` atomically.
@@ -241,26 +241,35 @@ the section's header and directives, leaving installed packages and cached
 databases alone. Edit sections defined in included files directly. Ambiguous
 names and edits that would affect other repositories are rejected.
 
-### AUR access
+### Choosing AUR or VAUR
 
 ```bash
-pax repo disable aur
+pax repo enable vaur    # Switch from AUR to VAUR
 pax repo list
-pax repo enable aur
+pax aur-search yay
+pax repo disable vaur   # Leave both sources off
+pax repo enable aur     # Switch back to AUR
 ```
 
-The built-in AUR client is enabled by default. Disabling it blocks `aur-search`,
-`aur-install` and `aur-upgrade`, suppresses AUR lookups for missing `install`
-targets and disables AUR package suggestions in shell completion. The change
-applies to new commands immediately; no database sync is needed.
+[VAUR](https://vaur.butterfly.so/) is an alternative AUR source, not a pacman
+database. Use `repo enable vaur` directly; no `repo add` or `sync` is needed.
+Enabling either source turns off the other. Disabling the active source leaves
+both off. Disabling an inactive source does nothing.
 
-The setting (`AUR = false` or `AUR = true`) lives in `/etc/pax.conf`, separate
-from `pacman.conf`. With `--config`, pax uses `pax.conf` beside the specified
-file. `--root` and `--dbpath` do not redirect these configuration files.
-A missing setting means enabled. Invalid or unreadable settings prevent AUR
-queries. `aur` is reserved for the built-in client and cannot be added or
-removed. A separate binary repository named `[aur]` is displayed with brackets
-and must be managed directly in `pacman.conf`.
+`aur-search`, `aur-install`, `aur-upgrade`, dependency lookups, Git checkouts,
+missing-package hints and shell suggestions use the selected source only.
+There is no fallback if a package or source is unavailable. With both sources
+off, the three `aur-*` commands are blocked and AUR hints and suggestions stop.
+Build checkouts are separate: `$XDG_CACHE_HOME/pax/aur` and
+`$XDG_CACHE_HOME/pax/vaur` (default cache root: `~/.cache`). Switching sources
+does not remove existing checkouts or change installed packages.
+
+`/etc/pax.conf` stores one setting: `AUR = true` (default, original AUR),
+`AUR = vaur` or `AUR = false` (both off). With `--config`, pax uses `pax.conf`
+beside the selected file. `--root` and `--dbpath` do not redirect these files.
+Invalid or unreadable settings prevent queries. `aur` and `vaur` are built-in
+names and cannot be added or removed. Binary repositories named `[aur]` or
+`[vaur]` appear with brackets and must be managed directly in `pacman.conf`.
 
 ### Repository synchronization
 

@@ -158,15 +158,15 @@ fn run_inner(
     };
     let mut resolved = resolve(&pool, packages, &options).map_err(|e| {
         if let ResolveError::TargetNotFound { ref name } = e {
-            match crate::aur_enabled(config_path) {
-                Ok(true) => (),
-                Ok(false) => return anyhow::anyhow!("{e}"),
+            let source = match crate::aur_source(config_path) {
+                Ok(Some(source)) => source,
+                Ok(None) => return anyhow::anyhow!("{e}"),
                 Err(err) => return err.context(e.to_string()),
-            }
-            if let Ok(results) = pax_aur::rpc::info(&[name.as_str()]) {
+            };
+            if let Ok(results) = pax_aur::rpc::info(source, &[name.as_str()]) {
                 if !results.is_empty() {
                     return anyhow::anyhow!(
-                        "{e}\n  hint: found in AUR — install with: pax aur-install {name}"
+                        "{e}\n  hint: found in {source} — install with: pax aur-install {name}"
                     );
                 }
             }

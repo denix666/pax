@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::error::{AurError, Result};
 use crate::rpc::{self, AurPackage};
+use pax_core::settings::AurSource;
 
 #[derive(Debug, Clone)]
 pub struct AurTarget {
@@ -74,6 +75,7 @@ pub fn group_aur_targets(targets: &[AurTarget]) -> Result<Vec<Vec<&AurPackage>>>
 }
 
 pub fn resolve_aur_targets(
+    source: AurSource,
     names: &[&str],
     installed: &HashSet<String>,
     sync_available: &HashSet<String>,
@@ -108,7 +110,7 @@ pub fn resolve_aur_targets(
         }
 
         let batch_refs: Vec<&str> = batch.iter().map(|s| s.as_str()).collect();
-        let results = rpc::info(&batch_refs)?;
+        let results = rpc::info(source, &batch_refs)?;
 
         let mut results_map: HashMap<String, AurPackage> = results
             .into_iter()
@@ -123,6 +125,7 @@ pub fn resolve_aur_targets(
                         .cloned()
                         .unwrap_or_else(|| "explicit".to_string());
                     return Err(AurError::NotFound {
+                        repository: source,
                         pkg: name.clone(),
                         required_by: req,
                     });

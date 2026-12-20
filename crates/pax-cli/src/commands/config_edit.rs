@@ -140,17 +140,28 @@ mod tests {
         let path = settings::path_for(&config);
         let change = |enabled| {
             update_settings(&config, &path, |text| {
-                Ok(settings::set_aur(&path, text, enabled)?)
+                Ok(settings::set_aur(
+                    &path,
+                    text,
+                    settings::AurSource::Aur,
+                    enabled,
+                )?)
             })
         };
-        assert!(settings::aur_enabled(&config).unwrap());
+        assert_eq!(
+            settings::aur_source(&config).unwrap(),
+            Some(settings::AurSource::Aur)
+        );
         assert!(!change(true).unwrap());
         assert!(!path.exists());
         assert!(change(false).unwrap());
-        assert!(!settings::aur_enabled(&config).unwrap());
+        assert_eq!(settings::aur_source(&config).unwrap(), None);
         assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o644);
         assert!(change(true).unwrap());
-        assert!(settings::aur_enabled(&config).unwrap());
+        assert_eq!(
+            settings::aur_source(&config).unwrap(),
+            Some(settings::AurSource::Aur)
+        );
         let alias = dir.path().join("alias");
         symlink(&config, &alias).unwrap();
         assert!(update_settings(&config, &alias, |_| Ok(Some("oops".into()))).is_err());
