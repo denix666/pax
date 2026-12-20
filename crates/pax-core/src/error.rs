@@ -15,6 +15,9 @@ pub enum PaxError {
     #[error("invalid version string: {0}")]
     InvalidVersion(String),
 
+    #[error("repository configuration: {0}")]
+    Repository(String),
+
     #[error("package not found: {0}")]
     PackageNotFound(String),
 

@@ -13,6 +13,7 @@ pub mod prepared;
 
 pub mod register;
 pub mod removal;
+pub mod repo;
 pub mod scriptlet;
 pub mod sync_db;
 pub mod verify;

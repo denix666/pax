@@ -83,7 +83,7 @@ pub fn parse_sig_level_with_base(value: &str, mut cfg: SigConfig) -> SigConfig {
     cfg
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PacmanConfig {
     pub root_dir: PathBuf,
     pub db_path: PathBuf,
@@ -106,7 +106,7 @@ pub struct PacmanConfig {
     cache_dirs_overridden: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repository {
     pub name: String,
     pub servers: Vec<String>,
@@ -168,7 +168,8 @@ impl PacmanConfig {
         }
     }
 
-    fn parse(content: &str, config_path: &Path) -> Result<Self> {
+    /// Parse in-memory edits with the same relative Includes as the requested path.
+    pub fn parse(content: &str, config_path: &Path) -> Result<Self> {
         let mut config = PacmanConfig::default();
         let mut current_repo: Option<String> = None;
         let mut current_servers: Vec<String> = Vec::new();

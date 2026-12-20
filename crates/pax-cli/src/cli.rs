@@ -78,7 +78,29 @@ pub struct Cli {
 }
 
 #[derive(Subcommand)]
+pub enum RepoCommand {
+    /// List enabled and disabled repositories, including AUR
+    List,
+    /// Append a repository with an HTTP(S) server URL
+    Add { name: String, url: String },
+    /// Enable a repository or the built-in AUR client (aur)
+    Enable { name: String },
+    /// Disable a repository or the built-in AUR client (aur)
+    Disable { name: String },
+    /// Remove a repository section from the main configuration
+    Remove {
+        name: String,
+        /// Skip confirmation
+        #[arg(long)]
+        noconfirm: bool,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum Command {
+    /// Manage pacman repositories and AUR access
+    #[command(subcommand)]
+    Repo(RepoCommand),
     /// Downgrade installed packages using the cache or Arch Linux Archive
     Downgrade(DowngradeArgs),
     /// Search sync databases for packages

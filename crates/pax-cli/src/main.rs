@@ -3,13 +3,22 @@ mod commands;
 mod completions;
 mod output;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 
 use pax_alpm::db::DatabaseHandle;
 use pax_core::config::PacmanConfig;
 
 use cli::{Cli, Command};
+
+fn aur_enabled(config: &std::path::Path) -> Result<bool> {
+    pax_core::settings::aur_enabled(config).with_context(|| {
+        format!(
+            "failed to read AUR setting from {}",
+            pax_core::settings::path_for(config).display()
+        )
+    })
+}
 
 fn reset_sigpipe() {
     #[cfg(unix)]
@@ -35,7 +44,16 @@ fn main() -> Result<()> {
         std::process::exit(1);
     };
 
-    let mut config = PacmanConfig::load(&cli.config)?;
+    if matches!(
+        command,
+        Command::AurSearch { .. } | Command::AurInstall { .. } | Command::AurUpgrade { .. }
+    ) && !aur_enabled(&cli.config)?
+    {
+        anyhow::bail!("AUR is disabled; run 'pax repo enable aur' with the same global options");
+    }
+
+    let mut config = PacmanConfig::load(&cli.config)
+        .with_context(|| format!("failed to load {}", cli.config.display()))?;
 
     config.apply_path_overrides(cli.root.as_deref(), cli.dbpath.as_deref());
 
@@ -47,11 +65,15 @@ fn main() -> Result<()> {
         pax_alpm::lock::ensure_no_active_transaction(&db.config.db_path)?;
     }
 
-    let mut logger = pax_exec::PaxLogger::open(&db.config.log_file);
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    logger.log_command(&args);
+    // Repository edits log only validated names, never raw server URLs.
+    if !matches!(command, Command::Repo(_)) {
+        let mut logger = pax_exec::PaxLogger::open(&db.config.log_file);
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        logger.log_command(&args);
+    }
 
     match command {
+        Command::Repo(action) => commands::repo::run(&db.config, &cli.config, action),
         Command::Downgrade(args) => commands::downgrade::run(&mut db, &cli.config, args),
         Command::Search { query } => commands::search::run(&mut db, query),
         Command::Info { package, local } => commands::info::run(&mut db, package, *local),
@@ -79,7 +101,10 @@ fn main() -> Result<()> {
             needed,
             reinstall,
             asdeps,
-        } => commands::install::run(&mut db, packages, *dry_run, *download_only, *noconfirm, *needed, *reinstall, *asdeps),
+        } => commands::install::run(
+            &mut db, &cli.config, packages, *dry_run, *download_only, *noconfirm, *needed,
+            *reinstall, *asdeps,
+        ),
         Command::AurInstall {
             packages,
             skip_review,

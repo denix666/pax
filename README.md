@@ -52,6 +52,7 @@ Most commands that modify the system (install, remove, upgrade, sync) will autom
 | Command | Alias | Description |
 |---------|-------|-------------|
 | `sync` | `y` | Synchronize package databases |
+| `repo` | — | List, add, enable, disable or remove repositories |
 | `install` | `S` | Install packages (resolves dependencies) |
 | `remove` | `R` | Remove packages |
 | `upgrade` | `u` | Upgrade installed packages |
@@ -211,6 +212,55 @@ downgraded package unless it is pinned.
 ALA downloads use the global package signature policy, including when reused from their
 separate `pax-ala` cache. Other local archives use `LocalFileSigLevel`. Downloaded archive
 identity and authoritative metadata versions are checked again under the database lock.
+
+### Managing repositories
+
+```bash
+pax repo list
+pax repo add myrepo 'https://packages.example.org/$repo/$arch'
+pax repo disable myrepo
+pax repo enable myrepo
+pax repo remove myrepo
+pax --config /path/to/pacman.conf repo list
+```
+
+`list` prints enabled repositories in priority order, including those loaded via
+`Include`, followed by commented sections in the main file and the AUR status. It needs
+neither root privileges nor downloaded databases.
+
+Edits request root privileges and update the selected `pacman.conf` atomically.
+The default is `/etc/pacman.conf`, shared with pacman. `add` appends an enabled
+section with one HTTP(S) `Server` and inherits the global signature policy.
+Quote URLs to keep `$repo` and `$arch` literal. Run `pax sync` with the same
+global options after adding or enabling a repository.
+
+`disable` comments out a section in place. `enable` also accepts manually
+commented sections such as `#[multilib]` followed by `#Include = ...`.
+`remove` asks for confirmation unless `--noconfirm` is supplied. It removes
+the section's header and directives, leaving installed packages and cached
+databases alone. Edit sections defined in included files directly. Ambiguous
+names and edits that would affect other repositories are rejected.
+
+### AUR access
+
+```bash
+pax repo disable aur
+pax repo list
+pax repo enable aur
+```
+
+The built-in AUR client is enabled by default. Disabling it blocks `aur-search`,
+`aur-install` and `aur-upgrade`, suppresses AUR lookups for missing `install`
+targets and disables AUR package suggestions in shell completion. The change
+applies to new commands immediately; no database sync is needed.
+
+The setting (`AUR = false` or `AUR = true`) lives in `/etc/pax.conf`, separate
+from `pacman.conf`. With `--config`, pax uses `pax.conf` beside the specified
+file. `--root` and `--dbpath` do not redirect these configuration files.
+A missing setting means enabled. Invalid or unreadable settings prevent AUR
+queries. `aur` is reserved for the built-in client and cannot be added or
+removed. A separate binary repository named `[aur]` is displayed with brackets
+and must be managed directly in `pacman.conf`.
 
 ### Repository synchronization
 
@@ -389,6 +439,7 @@ pax --completions fish > ~/.config/fish/completions/pax.fish
 
 Completions include:
 - Subcommands and flags
+- Repository actions and names for `repo enable`, `repo disable` and `repo remove`
 - Dynamic package name suggestions from sync databases, local database, and AUR
 - `[installed]` markers next to already installed packages
 - Installed package names for `downgrade`, with completion for `--ignore` values and cache directories

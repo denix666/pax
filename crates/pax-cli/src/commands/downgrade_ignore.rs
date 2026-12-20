@@ -1,13 +1,10 @@
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use pax_core::config::PacmanConfig;
-use tempfile::NamedTempFile;
+
+use super::config_edit::update;
 
 /// Add approved package names to the main configuration's `[options]` section.
 ///
@@ -35,101 +32,28 @@ pub fn add_ignored_packages(config_path: &Path, packages: &[String]) -> Result<(
         return Ok(());
     }
 
-    let target = fs::canonicalize(config_path)
-        .with_context(|| format!("failed to resolve {}", config_path.display()))?;
-    // Use the requested path so relative Include paths retain loader semantics.
-    let config = PacmanConfig::load(config_path)
-        .with_context(|| format!("failed to load {}", config_path.display()))?;
-    let mut ignored: HashSet<String> = config.ignore_pkgs.into_iter().collect();
-    let missing: Vec<&str> = packages
-        .iter()
-        .filter(|name| ignored.insert((*name).clone()))
-        .map(String::as_str)
-        .collect();
-    if missing.is_empty() {
-        return Ok(());
-    }
-
-    let mut original =
-        File::open(&target).with_context(|| format!("failed to open {}", target.display()))?;
-    let metadata = original.metadata()?;
-    ensure!(
-        metadata.is_file(),
-        "{} is not a regular file",
-        target.display()
-    );
-    let mut content = String::new();
-    original
-        .read_to_string(&mut content)
-        .with_context(|| format!("failed to read {}", target.display()))?;
-    let updated = insert_ignore_directive(&content, &missing);
-    let parent = target
-        .parent()
-        .context("configuration has no parent directory")?;
-    let directory = File::open(parent).with_context(|| {
-        format!(
-            "failed to open configuration directory {}",
-            parent.display()
-        )
-    })?;
-    let mut temporary = NamedTempFile::new_in(parent)
-        .with_context(|| format!("failed to create temporary file in {}", parent.display()))?;
-    temporary.write_all(updated.as_bytes())?;
-    verify_ignored_packages(config_path, temporary.path(), &updated, packages)?;
-
-    let temporary_metadata = temporary.as_file().metadata()?;
-    if temporary_metadata.uid() != metadata.uid() || temporary_metadata.gid() != metadata.gid() {
-        // Preserve the original owner even when root edits a user-owned config.
-        // SAFETY: the file descriptor is live and uid/gid come from file metadata.
-        let result = unsafe {
-            libc::fchown(
-                temporary.as_file().as_raw_fd(),
-                metadata.uid(),
-                metadata.gid(),
-            )
-        };
-        if result != 0 {
-            return Err(std::io::Error::last_os_error())
-                .context("failed to preserve configuration ownership");
+    update(config_path, |content| {
+        let config = PacmanConfig::parse(content, config_path)?;
+        let mut ignored: HashSet<String> = config.ignore_pkgs.into_iter().collect();
+        let missing: Vec<&str> = packages
+            .iter()
+            .filter(|name| ignored.insert((*name).clone()))
+            .map(String::as_str)
+            .collect();
+        if missing.is_empty() {
+            return Ok(None);
         }
-    }
-    // chown may clear set-ID bits, so restore permissions afterwards.
-    temporary
-        .as_file()
-        .set_permissions(metadata.permissions())?;
-    temporary.as_file().sync_all()?;
-    temporary
-        .persist(&target)
-        .with_context(|| format!("failed to replace {}", target.display()))?;
-    directory
-        .sync_all()
-        .context("configuration updated, but failed to sync its directory")?;
+        let updated = insert_ignore_directive(content, &missing);
+        verify_ignored_packages(config_path, &updated, packages)?;
+        Ok(Some(updated))
+    })?;
     Ok(())
 }
 
 // Validate the complete candidate before committing it, using the requested
 // config's directory for relative Includes even when its target is elsewhere.
-fn verify_ignored_packages(
-    config_path: &Path,
-    candidate_path: &Path,
-    content: &str,
-    packages: &[String],
-) -> Result<()> {
-    let config_parent = config_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let config_parent = fs::canonicalize(config_parent)?;
-    let mut validation_file = None;
-    let validation_path = if candidate_path.parent() == Some(config_parent.as_path()) {
-        candidate_path
-    } else {
-        let mut file = NamedTempFile::new_in(&config_parent)
-            .context("failed to stage configuration verification beside the requested path")?;
-        file.write_all(content.as_bytes())?;
-        validation_file.insert(file).path()
-    };
-    let config = PacmanConfig::load(validation_path)
+fn verify_ignored_packages(config_path: &Path, content: &str, packages: &[String]) -> Result<()> {
+    let config = PacmanConfig::parse(content, config_path)
         .context("failed to load updated configuration before replacement")?;
     let ignored: HashSet<&str> = config.ignore_pkgs.iter().map(String::as_str).collect();
     for name in packages {
@@ -188,7 +112,9 @@ fn insert_ignore_directive(content: &str, packages: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::fs::{self, File};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use tempfile::tempdir;
 
     fn names(packages: &[&str]) -> Vec<String> {
@@ -324,12 +250,13 @@ mod tests {
         let original = "[options]\n# unchanged\n";
         fs::write(&path, original).unwrap();
         let before = fs::metadata(&path).unwrap();
-        let mut candidate = NamedTempFile::new_in(directory.path()).unwrap();
         let content = "[options]\n[core]\nIgnorePkg = git\n";
-        candidate.write_all(content.as_bytes()).unwrap();
-
         assert!(
-            verify_ignored_packages(&path, candidate.path(), content, &names(&["git"])).is_err()
+            update(&path, |_| {
+                verify_ignored_packages(&path, content, &names(&["git"]))?;
+                Ok(Some(content.to_owned()))
+            })
+            .is_err()
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(fs::metadata(&path).unwrap().ino(), before.ino());

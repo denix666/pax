@@ -79,7 +79,7 @@ pub fn list_packages(
         }
         _ if source.starts_with("aur:") => {
             let prefix = &source[4..];
-            if prefix.len() >= 2 {
+            if prefix.len() >= 2 && crate::aur_enabled(config_path)? {
                 if let Ok(names) = pax_aur::aur_suggest(prefix) {
                     let mut installed = std::collections::HashSet::new();
                     if let Ok(pkgs) = db.installed_packages() {
@@ -154,7 +154,7 @@ _pax() {
     cur="${words[cword]}"
     prev="${words[cword-1]}"
 
-    local subcmds="search info query files owner install downgrade remove local-install aur-install aur-search aur-upgrade check check-files sync upgrade clean remove-lock help"
+    local subcmds="search info query files owner install downgrade remove local-install aur-install aur-search aur-upgrade check check-files repo sync upgrade clean remove-lock help"
 
     local value_prefix=""
     if [[ "$cur" == --*=* ]]; then
@@ -192,7 +192,7 @@ _pax() {
             --completions|--pkg-list)
                 ((i++))
                 ;;
-            search|s|info|i|query|q|files|f|owner|o|install|S|downgrade|remove|R|local-install|U|aur-install|aur-search|aur-upgrade|check|check-files|sync|y|upgrade|u|clean|c|remove-lock)
+            search|s|info|i|query|q|files|f|owner|o|install|S|downgrade|remove|R|local-install|U|aur-install|aur-search|aur-upgrade|check|check-files|repo|sync|y|upgrade|u|clean|c|remove-lock)
                 subcmd="${words[i]}"
                 break
                 ;;
@@ -209,6 +209,19 @@ _pax() {
     fi
 
     case "$subcmd" in
+        repo)
+            if (( cword == i + 1 )); then
+                COMPREPLY=($(compgen -W "list add enable disable remove --help" -- "$cur"))
+            elif [[ "$cur" == -* && "${words[i+1]}" == remove ]]; then
+                COMPREPLY=($(compgen -W "--noconfirm --help" -- "$cur"))
+            elif (( cword == i + 2 )) && [[ "$prev" == @(enable|disable|remove) ]]; then
+                local name status
+                while IFS=$'\t' read -r name status; do
+                    [[ "$name" == '[aur]' || ( "$name" == aur && "$prev" == remove ) ]] && continue
+                    [[ "$name" == "$cur"* && ( "$prev" == remove || "$status" != "${prev}d" ) ]] && COMPREPLY+=("$name")
+                done < <(pax "${pax_global_args[@]}" repo list 2>/dev/null)
+            fi
+            ;;
         install|S)
             if [[ "$cur" == -* ]]; then
                 COMPREPLY=($(compgen -W "--dry-run --download-only -w --noconfirm --needed --reinstall --asdeps --help" -- "$cur"))
@@ -312,8 +325,8 @@ _pax() {
 complete -F _pax pax
 "#;
 
-const ZSH: &str = r#"
-#compdef pax
+// compinit reads the registration directive from the very first line.
+const ZSH: &str = r#"#compdef pax
 
 _pax_pkg_list() {
     pax "${pax_global_args[@]}" --pkg-list "$1" 2>/dev/null
@@ -402,6 +415,7 @@ _pax() {
         'aur-upgrade:Upgrade installed AUR packages'
         'check:Check for missing dependencies'
         'check-files:Check that all package files exist'
+        'repo:Manage repositories'
         'sync:Synchronize package databases'
         'upgrade:Upgrade installed packages'
         'clean:Clean package cache'
@@ -424,6 +438,19 @@ _pax() {
             ;;
         args)
             case "${words[1]}" in
+                repo)
+                    if (( CURRENT == 2 )); then
+                        compadd list add enable disable remove
+                    elif [[ "${words[2]}" == remove && "$PREFIX" == -* ]]; then
+                        compadd -- --noconfirm --help
+                    elif (( CURRENT == 3 )) && [[ "${words[2]}" == (enable|disable|remove) ]]; then
+                        local repo_name repo_state
+                        while IFS=$'\t' read -r repo_name repo_state; do
+                            [[ "$repo_name" == '[aur]' || ( "$repo_name" == aur && "${words[2]}" == remove ) ]] && continue
+                            [[ "$repo_state" != "${words[2]}d" ]] && compadd -- "$repo_name"
+                        done < <(pax "${pax_global_args[@]}" repo list 2>/dev/null)
+                    fi
+                    ;;
                 install|S)
                     _arguments \
                         '--dry-run[Show what would be installed]' \
@@ -523,7 +550,7 @@ _pax "$@"
 "#;
 
 const FISH: &str = r#"
-function __pax_pkg_list
+function __pax_run
     set -l tokens (commandline -opc)
     set -l global_args
     set -l i 2
@@ -545,10 +572,24 @@ function __pax_pkg_list
         end
         set i (math $i + 1)
     end
-    pax $global_args --pkg-list "$argv[1]" 2>/dev/null
+    pax $global_args $argv 2>/dev/null
 end
 
-set -l subcmds search s info i query q files f owner o install S downgrade remove R local-install U aur-install aur-search aur-upgrade check check-files sync y upgrade u clean c remove-lock
+function __pax_pkg_list
+    __pax_run --pkg-list "$argv[1]"
+end
+
+function __pax_repos
+    set -l action (commandline -opc)[-1]
+    __pax_run repo list | while read -l name state
+        test "$name" = '[aur]'; and continue
+        test "$action" = remove; and test "$name" = aur; and continue
+        test "$state" = "$action"d; and continue
+        printf '%s\t%s\n' "$name" "$state"
+    end
+end
+
+set -l subcmds search s info i query q files f owner o install S downgrade remove R local-install U aur-install aur-search aur-upgrade check check-files repo sync y upgrade u clean c remove-lock
 
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -l help -d "Show help"
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -l version -d "Show version"
@@ -575,6 +616,11 @@ complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a check -d "Check
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a check-files -d "Check that all package files exist"
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a clean -d "Clean package cache"
 complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a remove-lock -d "Remove stale database lock"
+complete -c pax -n "not __fish_seen_subcommand_from $subcmds" -a repo -d "Manage repositories"
+complete -c pax -n "__fish_seen_subcommand_from repo" -f
+complete -c pax -n "test (commandline -opc)[-1] = repo" -a "list add enable disable remove"
+complete -c pax -n "__fish_seen_subcommand_from repo; and contains -- (commandline -opc)[-1] enable disable remove" -a "(__pax_repos)"
+complete -c pax -n "__fish_seen_subcommand_from repo; and __fish_seen_subcommand_from remove" -l noconfirm -d "Skip confirmation"
 
 complete -c pax -n "__fish_seen_subcommand_from install S" -l dry-run -d "Show what would be installed"
 complete -c pax -n "__fish_seen_subcommand_from install S" -l noconfirm -d "Skip confirmation"
@@ -609,9 +655,9 @@ complete -c pax -n "__fish_seen_subcommand_from downgrade" -l ignore -x -a "prom
 complete -c pax -n "__fish_seen_subcommand_from downgrade" -l help -d "Show help"
 complete -c pax -n "__fish_seen_subcommand_from downgrade" -a "(__pax_downgrade_packages)" -d "Installed package"
 
-complete -c pax -n "__fish_seen_subcommand_from remove R" -l noconfirm -d "Skip confirmation"
-complete -c pax -n "__fish_seen_subcommand_from remove R" -s s -l recursive -d "Remove unneeded deps"
-complete -c pax -n "__fish_seen_subcommand_from remove R" -a "(__pax_pkg_list local 2>/dev/null)" -d "Installed package"
+complete -c pax -n "__fish_seen_subcommand_from remove R; and not __fish_seen_subcommand_from repo" -l noconfirm -d "Skip confirmation"
+complete -c pax -n "__fish_seen_subcommand_from remove R; and not __fish_seen_subcommand_from repo" -s s -l recursive -d "Remove unneeded deps"
+complete -c pax -n "__fish_seen_subcommand_from remove R; and not __fish_seen_subcommand_from repo" -a "(__pax_pkg_list local 2>/dev/null)" -d "Installed package"
 
 complete -c pax -n "__fish_seen_subcommand_from info i" -s l -l local -d "Query local database"
 complete -c pax -n "__fish_seen_subcommand_from info i" -a "(__pax_pkg_list all-desc 2>/dev/null | string replace \t '\t')" -d ""

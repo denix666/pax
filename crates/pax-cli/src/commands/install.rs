@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use anyhow::Result;
 use indicatif::MultiProgress;
@@ -15,6 +16,7 @@ use crate::output::print_transaction;
 
 pub fn run(
     db: &mut DatabaseHandle,
+    config_path: &Path,
     packages: &[String],
     dry_run: bool,
     download_only: bool,
@@ -67,6 +69,7 @@ pub fn run(
         }
         return run_inner(
             db,
+            config_path,
             &filtered,
             dry_run,
             download_only,
@@ -78,6 +81,7 @@ pub fn run(
 
     run_inner(
         db,
+        config_path,
         packages,
         dry_run,
         download_only,
@@ -89,6 +93,7 @@ pub fn run(
 
 fn run_inner(
     db: &mut DatabaseHandle,
+    config_path: &Path,
     packages: &[String],
     dry_run: bool,
     download_only: bool,
@@ -153,6 +158,11 @@ fn run_inner(
     };
     let mut resolved = resolve(&pool, packages, &options).map_err(|e| {
         if let ResolveError::TargetNotFound { ref name } = e {
+            match crate::aur_enabled(config_path) {
+                Ok(true) => (),
+                Ok(false) => return anyhow::anyhow!("{e}"),
+                Err(err) => return err.context(e.to_string()),
+            }
             if let Ok(results) = pax_aur::rpc::info(&[name.as_str()]) {
                 if !results.is_empty() {
                     return anyhow::anyhow!(
